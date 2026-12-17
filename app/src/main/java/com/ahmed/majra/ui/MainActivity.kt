@@ -199,7 +199,7 @@ class MainActivity : AppCompatActivity() {
                 fetchedUrl = url
                 fetchedTitle = info.title ?: "Majra Media"
                 b.etFileName.setText(fetchedTitle)
-                b.swSubtitles.visibility = if (!info.subtitles.isNullOrEmpty()) View.VISIBLE else View.GONE
+                b.swSubtitles.visibility = View.VISIBLE
                 b.previewCard.visibility = View.VISIBLE
             } catch (e: Exception) {
                 // Allow fallback adding even if metadata fetch times out
