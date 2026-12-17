@@ -98,4 +98,10 @@
     <string name="added_to_queue">Added to History and started</string>
     <string name="fetching_info">Fetching video details...</string>
     <string name="file_missing">File not found on device</string>
+
+    <string name="err_invalid_time">Use time format like 01:30 or leave blank</string>
+    <string name="notif_perm_hint">Enable notifications to track download progress</string>
+    <string name="trim_hint_partial">Leave either field empty to use start or end of video</string>
+    <string name="best_audio">Best audio (MP3)</string>
+    <string name="best_video">Best available quality</string>
 </resources>

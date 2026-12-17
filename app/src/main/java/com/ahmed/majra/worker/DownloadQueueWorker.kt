@@ -8,6 +8,7 @@ import android.media.MediaScannerConnection
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.*
+import com.ahmed.majra.MajraApp
 import com.ahmed.majra.R
 import com.ahmed.majra.data.AppDatabase
 import com.ahmed.majra.data.AppPrefs
@@ -31,8 +32,13 @@ class DownloadQueueWorker(
     private val notifManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     override suspend fun doWork(): Result {
+        MajraApp.engineReady.await()
         ensureChannel()
-        setForeground(createForegroundInfo(applicationContext.getString(R.string.notif_downloading), 0))
+        setForeground(createForegroundInfo(applicationContext.getString(R.string.notif_downloading), 0, true))
+
+        val pctRegex = Regex("\\[download\\]\\s+([0-9]+(?:\\.[0-9]+)?)%")
+        val speedRegex = Regex("at\\s+([0-9.]+[A-Za-z]+/s)")
+        val etaRegex = Regex("ETA\\s+([0-9:]+)")
 
         while (!isStopped) {
             val nextItem = dao.getNextPending() ?: break
@@ -45,14 +51,18 @@ class DownloadQueueWorker(
                     File(baseDir, sub).apply { mkdirs() }
                 } else baseDir
 
-                val safeName = FormatUtils.sanitizeFileName(nextItem.title)
-                val outTemplate = File(targetDir, "$safeName.%(ext)s").absolutePath
+                val cleanName = FormatUtils.sanitizeFileName(nextItem.title)
+                val uniqueName = FormatUtils.uniqueBaseName(targetDir, cleanName)
+                val outTemplate = File(targetDir, "$uniqueName.%(ext)s").absolutePath
 
                 val request = YoutubeDLRequest(nextItem.url).apply {
+                    addOption("--no-playlist")
                     addOption("--continue")
                     addOption("--retries", "infinite")
                     addOption("--fragment-retries", "infinite")
                     addOption("--concurrent-fragments", "4")
+                    addOption("--no-mtime")
+                    addOption("--newline")
                     addOption("-o", outTemplate)
 
                     if (prefs.speedLimit != "unlimited") {
@@ -65,51 +75,62 @@ class DownloadQueueWorker(
                         if (prefs.embedCover) addOption("--embed-thumbnail")
                     } else {
                         if (nextItem.formatId.isNotBlank()) {
-                            addOption("-f", "${nextItem.formatId}+bestaudio/best")
+                            addOption("-f", nextItem.formatId)
                         } else {
-                            addOption("-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best")
+                            addOption("-f", "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best")
                         }
                         addOption("--merge-output-format", "mp4")
                         if (nextItem.includeSubtitles) {
                             addOption("--write-subs")
-                            addOption("--sub-langs", "ar,en")
+                            addOption("--write-auto-subs")
+                            addOption("--sub-langs", "ar,en.*")
                             addOption("--embed-subs")
                         }
                     }
 
-                    if (nextItem.trimStart.isNotBlank() && nextItem.trimEnd.isNotBlank()) {
-                        addOption("--download-sections", "*${nextItem.trimStart}-${nextItem.trimEnd}")
+                    // Support partial trim (start only -> to end, end only -> from 00:00)
+                    val sTrim = nextItem.trimStart.trim()
+                    val eTrim = nextItem.trimEnd.trim()
+                    if (sTrim.isNotEmpty() || eTrim.isNotEmpty()) {
+                        val startVal = sTrim.ifEmpty { "00:00" }
+                        val endVal = eTrim.ifEmpty { "inf" }
+                        addOption("--download-sections", "*$startVal-$endVal")
                     }
                 }
 
                 val progressScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
                 var lastPct = -1
-                val response = YoutubeDL.getInstance().execute(request, nextItem.id.toString()) { progress, etaInSeconds, _ ->
-                    val pct = progress.toInt().coerceIn(0, 100)
-                    if (pct != lastPct) {
+                var lastUpdateMs = 0L
+
+                val response = YoutubeDL.getInstance().execute(request, nextItem.id.toString()) { progress, etaInSeconds, line ->
+                    val parsedPct = pctRegex.find(line)?.groupValues?.get(1)?.toFloatOrNull()?.toInt()
+                    val rawPct = if (progress > 0f) progress.toInt() else (parsedPct ?: lastPct.coerceAtLeast(0))
+                    val pct = rawPct.coerceIn(0, 100)
+                    val speed = speedRegex.find(line)?.groupValues?.get(1) ?: ""
+                    val eta = etaRegex.find(line)?.groupValues?.get(1)
+                        ?: if (etaInSeconds > 0) "${etaInSeconds}s" else ""
+
+                    val now = System.currentTimeMillis()
+                    if (pct != lastPct || now - lastUpdateMs > 600L) {
                         lastPct = pct
-                        val etaStr = if (etaInSeconds > 0) "${etaInSeconds}s" else ""
-                        setForegroundAsync(createForegroundInfo(nextItem.title, pct))
+                        lastUpdateMs = now
+                        val notifText = if (speed.isNotBlank()) "$pct% • $speed" else "$pct%"
+                        setForegroundAsync(createForegroundInfo(nextItem.title, pct, pct == 0, notifText))
                         progressScope.launch {
-                            dao.updateProgress(nextItem.id, pct, "", etaStr, 0L)
+                            dao.updateProgress(nextItem.id, pct, speed, eta, 0L)
                         }
                     }
                 }
 
                 val matchedFile = targetDir.listFiles()
-                    ?.filter { it.isFile && it.name.startsWith(safeName) }
+                    ?.filter { it.isFile && it.nameWithoutExtension == uniqueName }
                     ?.maxByOrNull { it.lastModified() }
 
                 val finalPath = matchedFile?.absolutePath ?: ""
                 val finalSize = matchedFile?.length() ?: nextItem.totalSizeBytes
 
                 if (finalPath.isNotBlank() && prefs.scanGallery) {
-                    MediaScannerConnection.scanFile(
-                        applicationContext,
-                        arrayOf(finalPath),
-                        null,
-                        null
-                    )
+                    MediaScannerConnection.scanFile(applicationContext, arrayOf(finalPath), null, null)
                 }
 
                 dao.markCompleted(nextItem.id, finalPath, finalSize)
@@ -123,7 +144,6 @@ class DownloadQueueWorker(
             }
         }
 
-        // Automatically terminates foreground service when queue finishes
         return Result.success()
     }
 
@@ -138,14 +158,19 @@ class DownloadQueueWorker(
         }
     }
 
-    private fun createForegroundInfo(title: String, progress: Int): ForegroundInfo {
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+    private fun createForegroundInfo(
+        title: String,
+        progress: Int,
+        indeterminate: Boolean,
+        subText: String? = null
+    ): ForegroundInfo {
+        val builder = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_download)
-            .setContentTitle(applicationContext.getString(R.string.app_name))
-            .setContentText(title)
-            .setProgress(100, progress, progress == 0)
+            .setContentTitle(title)
+            .setProgress(100, progress, indeterminate)
             .setOngoing(true)
-            .build()
+        if (!subText.isNullOrBlank()) builder.setContentText(subText)
+        val notification = builder.build()
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)

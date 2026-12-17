@@ -12,8 +12,8 @@ android {
         applicationId = "com.ahmed.majra"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "7.0.0"
+        versionCode = 8
+        versionName = "7.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

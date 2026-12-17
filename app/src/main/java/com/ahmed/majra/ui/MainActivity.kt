@@ -1,14 +1,19 @@
 package com.ahmed.majra.ui
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -28,6 +33,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.ahmed.majra.MajraApp
 import com.ahmed.majra.R
 import com.ahmed.majra.config.AppLinks
 import com.ahmed.majra.data.AppDatabase
@@ -42,8 +48,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
+
+    private data class QualityOption(
+        val label: String,
+        val formatExpr: String,
+        val sizeBytes: Long
+    )
 
     private lateinit var b: ActivityMainBinding
     private lateinit var prefs: AppPrefs
@@ -55,6 +68,9 @@ class MainActivity : AppCompatActivity() {
     private var currentFilter: String = "all"
     private var fetchedUrl: String = ""
     private var fetchedTitle: String = ""
+    private var qualityOptions: List<QualityOption> = emptyList()
+
+    private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -85,6 +101,7 @@ class MainActivity : AppCompatActivity() {
         observeDownloads()
         handleIncomingShare(intent)
         checkLowStorage()
+        requestStartupPermissions()
         maybeShowTermsGate()
     }
 
@@ -97,6 +114,31 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         checkClipboardForLink()
         updateFolderSizeText()
+    }
+
+    private fun requestStartupPermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun openDirectBatteryRequest() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            } else {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
     }
 
     private fun setupHeaderAndNav() {
@@ -167,10 +209,32 @@ class MainActivity : AppCompatActivity() {
             b.trimContainer.visibility = if (checked) View.VISIBLE else View.GONE
         }
 
-        val qualities = listOf("1080p", "720p", "480p", "360p")
-        b.spinnerQuality.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, qualities)
-
+        setDefaultQualities()
         b.btnDownloadNow.setOnClickListener { enqueueCurrentPreview() }
+    }
+
+    private fun isArabicLocale(): Boolean = Locale.getDefault().language.startsWith("ar")
+
+    private fun setDefaultQualities() {
+        val ar = isArabicLocale()
+        qualityOptions = listOf(
+            QualityOption(getString(R.string.best_video), "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best", 0L),
+            QualityOption("1080p — ${FormatUtils.qualityDescription(1080, ar)}", "best[height<=1080][ext=mp4]/bestvideo[height<=1080]+bestaudio/best", 0L),
+            QualityOption("720p — ${FormatUtils.qualityDescription(720, ar)}", "best[height<=720][ext=mp4]/bestvideo[height<=720]+bestaudio/best", 0L),
+            QualityOption("480p — ${FormatUtils.qualityDescription(480, ar)}", "best[height<=480][ext=mp4]/bestvideo[height<=480]+bestaudio/best", 0L),
+            QualityOption("360p — ${FormatUtils.qualityDescription(360, ar)}", "best[height<=360][ext=mp4]/bestvideo[height<=360]+bestaudio/best", 0L),
+            QualityOption("240p — ${FormatUtils.qualityDescription(240, ar)}", "best[height<=240]/bestvideo[height<=240]+bestaudio/best", 0L),
+            QualityOption("144p — ${FormatUtils.qualityDescription(144, ar)}", "best[height<=144]/bestvideo[height<=144]+bestaudio/best", 0L)
+        )
+        bindQualitySpinner()
+    }
+
+    private fun bindQualitySpinner() {
+        b.spinnerQuality.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            qualityOptions.map { it.label }
+        )
     }
 
     private fun performSearch() {
@@ -193,20 +257,55 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
+                MajraApp.engineReady.await()
                 val info = withContext(Dispatchers.IO) {
                     YoutubeDL.getInstance().getInfo(url)
                 }
                 fetchedUrl = url
                 fetchedTitle = info.title ?: "Majra Media"
                 b.etFileName.setText(fetchedTitle)
+
+                val ar = isArabicLocale()
+                val formats = info.formats.orEmpty()
+                val bestAudioSize = formats
+                    .filter { (it.vcodec == "none" || it.vcodec.isNullOrBlank()) && it.fileSize > 0L }
+                    .maxOfOrNull { it.fileSize } ?: 0L
+
+                val byHeight = formats
+                    .filter { it.height > 0 }
+                    .groupBy { it.height }
+                    .toSortedMap(compareByDescending { it })
+
+                val dynamicOpts = mutableListOf<QualityOption>()
+                for ((h, list) in byHeight) {
+                    val bestProg = list.firstOrNull { !it.acodec.isNullOrBlank() && it.acodec != "none" && it.fileSize > 0L }
+                    val bestVid = bestProg ?: list.maxByOrNull { it.fileSize }
+                    val estSize = when {
+                        bestProg != null && bestProg.fileSize > 0L -> bestProg.fileSize
+                        bestVid != null && bestVid.fileSize > 0L -> bestVid.fileSize + bestAudioSize
+                        else -> 0L
+                    }
+                    val sizePart = if (estSize > 0L) " • ${FormatUtils.formatBytes(estSize)}" else ""
+                    val label = "${h}p — ${FormatUtils.qualityDescription(h, ar)}$sizePart"
+                    val expr = "best[height<=$h][ext=mp4]/bestvideo[height<=$h]+bestaudio/best"
+                    dynamicOpts.add(QualityOption(label, expr, estSize))
+                }
+
+                if (dynamicOpts.isNotEmpty()) {
+                    qualityOptions = dynamicOpts
+                    bindQualitySpinner()
+                } else {
+                    setDefaultQualities()
+                }
+
                 b.swSubtitles.visibility = View.VISIBLE
                 b.previewCard.visibility = View.VISIBLE
             } catch (e: Exception) {
-                // Allow fallback adding even if metadata fetch times out
                 fetchedUrl = url
-                fetchedTitle = url
-                b.etFileName.setText("Majra Media")
-                b.swSubtitles.visibility = View.GONE
+                fetchedTitle = "Majra Media"
+                b.etFileName.setText(fetchedTitle)
+                setDefaultQualities()
+                b.swSubtitles.visibility = View.VISIBLE
                 b.previewCard.visibility = View.VISIBLE
                 Toast.makeText(this@MainActivity, e.message ?: "Info fetch warning", Toast.LENGTH_SHORT).show()
             } finally {
@@ -216,18 +315,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enqueueCurrentPreview() {
+        val trimOn = b.swTrim.isChecked
+        val tFrom = if (trimOn) b.etTrimFrom.text.toString().trim() else ""
+        val tTo = if (trimOn) b.etTrimTo.text.toString().trim() else ""
+
+        if (trimOn && (!FormatUtils.isValidTime(tFrom) || !FormatUtils.isValidTime(tTo))) {
+            Toast.makeText(this, getString(R.string.err_invalid_time), Toast.LENGTH_SHORT).show()
+            return
+        }
+
         val name = b.etFileName.text.toString().trim().ifEmpty { fetchedTitle.ifEmpty { "Majra Media" } }
         val mode = if (b.rbAudio.isChecked) "audio" else "video"
-        val qLabel = b.spinnerQuality.selectedItem?.toString() ?: "720p"
+        val selected = qualityOptions.getOrNull(b.spinnerQuality.selectedItemPosition)
+        val qLabel = selected?.label ?: "720p"
+        val fmtExpr = if (mode == "audio") "" else (selected?.formatExpr ?: "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best")
+
         val item = DownloadItem(
             url = fetchedUrl.ifEmpty { b.etUrl.text.toString().trim() },
             title = name,
             mediaType = mode,
-            formatId = if (mode == "audio") "" else "bestvideo[height<=${qLabel.removeSuffix("p")}]",
+            formatId = fmtExpr,
             qualityLabel = qLabel,
+            totalSizeBytes = selected?.sizeBytes ?: 0L,
             includeSubtitles = b.swSubtitles.isChecked && b.swSubtitles.visibility == View.VISIBLE,
-            trimStart = if (b.swTrim.isChecked) b.etTrimFrom.text.toString().trim() else "",
-            trimEnd = if (b.swTrim.isChecked) b.etTrimTo.text.toString().trim() else "",
+            trimStart = tFrom,
+            trimEnd = tTo,
             sortOrder = 0
         )
 
@@ -263,7 +375,6 @@ class MainActivity : AppCompatActivity() {
         b.rvHistory.layoutManager = LinearLayoutManager(this)
         b.rvHistory.adapter = adapter
 
-        // YouTube-style Swipe-to-Delete (with red background reveal + Undo) & Drag-to-Reorder
         val callback = object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN,
             ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT
@@ -274,11 +385,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun isLongPressDragEnabled(): Boolean = true
 
-            override fun onMove(
-                rv: RecyclerView,
-                vh: RecyclerView.ViewHolder,
-                target: RecyclerView.ViewHolder
-            ): Boolean {
+            override fun onMove(rv: RecyclerView, vh: RecyclerView.ViewHolder, target: RecyclerView.ViewHolder): Boolean {
                 val from = vh.bindingAdapterPosition
                 val to = target.bindingAdapterPosition
                 val mutable = adapter.currentList.toMutableList()
@@ -321,7 +428,7 @@ class MainActivity : AppCompatActivity() {
 
                     val icon = ContextCompat.getDrawable(this@MainActivity, R.drawable.ic_delete)
                     if (icon != null) {
-                        val size = (icon.intrinsicHeight).coerceAtMost(v.height / 2)
+                        val size = icon.intrinsicHeight.coerceAtMost(v.height / 2)
                         val top = v.top + (v.height - size) / 2
                         val margin = 48
                         if (dX > 0) {
@@ -404,16 +511,13 @@ class MainActivity : AppCompatActivity() {
         b.btnSettingLang.setOnClickListener { showLanguageDialog() }
         b.btnSettingSpeed.setOnClickListener { showSpeedDialog() }
         b.btnSettingConcurrency.setOnClickListener { showConcurrencyDialog() }
-
-        b.btnSettingBattery.setOnClickListener {
-            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-            startActivity(intent)
-        }
+        b.btnSettingBattery.setOnClickListener { openDirectBatteryRequest() }
 
         b.btnUpdateEngine.setOnClickListener {
             Toast.makeText(this, getString(R.string.engine_updating), Toast.LENGTH_SHORT).show()
             lifecycleScope.launch {
                 try {
+                    MajraApp.engineReady.await()
                     withContext(Dispatchers.IO) { YoutubeDL.getInstance().updateYoutubeDL(this@MainActivity) }
                     Toast.makeText(this@MainActivity, getString(R.string.engine_updated), Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
@@ -507,7 +611,7 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.contact_email)
         )
         AlertDialog.Builder(this)
-            .setTitle("${getString(R.string.setting_about)} (v7.0)")
+            .setTitle("${getString(R.string.setting_about)} (v7.1)")
             .setMessage(getString(R.string.developer_name))
             .setItems(options) { _, which ->
                 when (which) {

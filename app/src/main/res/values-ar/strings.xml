@@ -98,4 +98,10 @@
     <string name="added_to_queue">تمت الإضافة إلى السجل وبدأ التنزيل</string>
     <string name="fetching_info">جاري جلب بيانات الفيديو...</string>
     <string name="file_missing">الملف غير موجود على الهاتف</string>
+
+    <string name="err_invalid_time">استخدم صيغة الوقت مثل 01:30 أو اترك الخانة فارغة</string>
+    <string name="notif_perm_hint">فعّل الإشعارات لمتابعة تقدّم التنزيل</string>
+    <string name="trim_hint_partial">اترك أي خانة فارغة لبدء أو إنهاء التنزيل تلقائياً</string>
+    <string name="best_audio">أفضل جودة صوت (MP3)</string>
+    <string name="best_video">أفضل جودة متاحة</string>
 </resources>

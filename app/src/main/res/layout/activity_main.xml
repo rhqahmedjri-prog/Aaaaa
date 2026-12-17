@@ -318,12 +318,14 @@
 
                             <EditText
                                 android:id="@+id/etTrimFrom"
+                                android:digits="0123456789:"
+                                android:textDirection="ltr"
                                 android:layout_width="0dp"
                                 android:layout_height="42dp"
                                 android:layout_weight="1"
                                 android:background="@color/bg_surface"
                                 android:hint="@string/trim_from"
-                                android:inputType="text"
+                                android:inputType="phone"
                                 android:paddingHorizontal="10dp"
                                 android:textColor="@color/text_primary"
                                 android:textColorHint="@color/text_muted"
@@ -331,13 +333,15 @@
 
                             <EditText
                                 android:id="@+id/etTrimTo"
+                                android:digits="0123456789:"
+                                android:textDirection="ltr"
                                 android:layout_width="0dp"
                                 android:layout_height="42dp"
                                 android:layout_marginStart="8dp"
                                 android:layout_weight="1"
                                 android:background="@color/bg_surface"
                                 android:hint="@string/trim_to"
-                                android:inputType="text"
+                                android:inputType="phone"
                                 android:paddingHorizontal="10dp"
                                 android:textColor="@color/text_primary"
                                 android:textColorHint="@color/text_muted"
@@ -622,6 +626,16 @@
                 android:text="@string/setting_remember_quality"
                 android:textColor="@color/text_primary" />
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnUpdateEngine"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="6dp"
+                android:gravity="start|center_vertical"
+                android:text="@string/setting_update_engine"
+                app:strokeColor="@color/border_card" />
+
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -676,16 +690,6 @@
                 android:textColor="@color/accent_text"
                 android:textSize="12sp"
                 android:textStyle="bold" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnUpdateEngine"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="6dp"
-                android:gravity="start|center_vertical"
-                android:text="@string/setting_update_engine"
-                app:strokeColor="@color/border_card" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnTerms"
